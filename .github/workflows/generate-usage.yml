@@ -1,21 +1,75 @@
 name: Generate Free-Tier Usage
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       sleep_seconds:
-        description: 'Seconds to sleep so at least 1 metered minute is recorded'
+        description: 'Seconds to sleep so at least 1-2 metered Linux runner minutes are recorded'
         required: false
-        default: '45'
+        default: '65'
         type: string
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   smoke-usage:
     runs-on: ubuntu-latest
     steps:
-      - name: Log start and sleep
+      - name: Step A - Diagnostics and sleep
         run: |
-          echo "Starting zero-cost public runner usage smoke test at $(date -u)"
-          echo "Sleeping for ${{ inputs.sleep_seconds || '45' }} seconds..."
-          sleep "${{ inputs.sleep_seconds || '45' }}"
-          echo "Completed at $(date -u)"
+          SLEEP_SECS="${{ inputs.sleep_seconds || '65' }}"
+          echo "=== Actions Usage Smoke Test ==="
+          echo "Repository: ${{ github.repository }}"
+          echo "Event:      ${{ github.event_name }}"
+          echo "Run ID:     ${{ github.run_id }} (attempt ${{ github.run_attempt }})"
+          echo "Runner:     ${{ runner.os }} / ${{ runner.arch }}"
+          echo "Start UTC:  $(date -u)"
+          echo "Sleeping for ${SLEEP_SECS} seconds..."
+          sleep "${SLEEP_SECS}"
+          echo "End UTC:    $(date -u)"
+
+      - name: Step B - Build, push, and pull OCI image on GHCR
+        env:
+          IMAGE: ghcr.io/test-techspend/usage-smoke-test:latest
+        run: |
+          set -euo pipefail
+
+          mkdir -p /tmp/oci-smoke
+          dd if=/dev/urandom of=/tmp/oci-smoke/payload.bin bs=1M count=5 status=none
+          cat <<EOF > /tmp/oci-smoke/metadata.txt
+          repository=${{ github.repository }}
+          run_id=${{ github.run_id }}
+          timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          EOF
+
+          cat <<'EOF' > /tmp/oci-smoke/Dockerfile
+          FROM alpine:3.20
+          LABEL org.opencontainers.image.source="https://github.com/test-techspend/usage-smoke-test"
+          LABEL org.opencontainers.image.description="Zero-cost smoke-test OCI image for GitHub Packages usage telemetry"
+          COPY payload.bin /payload.bin
+          COPY metadata.txt /metadata.txt
+          CMD ["cat", "/metadata.txt"]
+          EOF
+
+          echo "Building OCI image ${IMAGE}..."
+          docker build -t "${IMAGE}" /tmp/oci-smoke
+          docker images "${IMAGE}"
+
+          echo "Logging in to ghcr.io..."
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+          echo "Pushing ${IMAGE} to GHCR..."
+          docker push "${IMAGE}"
+
+          echo "Clearing local image cache so pull transfers full layers from GHCR..."
+          docker rmi -f "${IMAGE}"
+          docker image prune -af
+
+          echo "Pulling ${IMAGE} back down from GHCR..."
+          docker pull "${IMAGE}"
+          docker run --rm "${IMAGE}"

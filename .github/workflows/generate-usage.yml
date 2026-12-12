@@ -1,0 +1,21 @@
+name: Generate Free-Tier Usage
+
+on:
+  workflow_dispatch:
+    inputs:
+      sleep_seconds:
+        description: 'Seconds to sleep so at least 1 metered minute is recorded'
+        required: false
+        default: '45'
+        type: string
+
+jobs:
+  smoke-usage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log start and sleep
+        run: |
+          echo "Starting zero-cost public runner usage smoke test at $(date -u)"
+          echo "Sleeping for ${{ inputs.sleep_seconds || '45' }} seconds..."
+          sleep "${{ inputs.sleep_seconds || '45' }}"
+          echo "Completed at $(date -u)"
